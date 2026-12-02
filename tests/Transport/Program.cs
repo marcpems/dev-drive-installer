@@ -1,4 +1,8 @@
 using DevDriveInstaller;
+using System.Text.Json;
+
+if (args.Length != 0 && (args.Length != 2 || args[0] != "--snapshot-json"))
+    throw new ArgumentException("Expected no arguments for host integration, or --snapshot-json <fixture-path>.");
 
 var inventory = new StorageSnapshot
 {
@@ -69,6 +73,32 @@ foreach (var diagnostic in new[]
         throw new InvalidOperationException("A storage error, warning or unknown diagnostic was silently discarded.");
 }
 Console.WriteLine("Passed 5 PowerShell diagnostic-stream checks: progress only is ignored; errors and warnings remain visible.");
+
+if (args.Length == 2)
+{
+    var snapshots = JsonSerializer.Deserialize<StorageSnapshot[]>(File.ReadAllText(args[1]))
+        ?? throw new InvalidOperationException("The backend fixture snapshots are missing.");
+    if (snapshots.Length != 2)
+        throw new InvalidOperationException("Expected the eligible Simple and blocked Mirror backend snapshots.");
+    var expectedResiliencies = new[] { "Simple", "Mirror" };
+    for (int index = 0; index < snapshots.Length; index++)
+    {
+        var snapshot = snapshots[index];
+        var space = snapshot.Spaces.Single();
+        string expected = expectedResiliencies[index];
+        if (snapshot.PoolName != "bootpool" || space.Name != "bootspace" ||
+            space.Resiliency != expected ||
+            !space.Display.Contains($"  |  {expected}  |  ", StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                $"The backend's {expected} resiliency must survive C# deserialization and appear in copied space diagnostics.");
+        if (snapshot.CanCreate != (expected == "Simple") ||
+            (expected == "Mirror" && !snapshot.BlockReasons.Any(reason =>
+                reason.Contains("healthy, thin-provisioned Simple virtual disk", StringComparison.Ordinal))))
+            throw new InvalidOperationException("Diagnostic transport must preserve eligibility and the resiliency rejection.");
+    }
+    Console.WriteLine("Passed 2 backend-to-C# diagnostic contracts: Simple/Mirror resiliency, displayed names and eligibility. No host inspection.");
+    return;
+}
 
 // Integration test: only the read-only request may be sent to the real host.
 var result = await new StorageService().RunAsync("Inspect");

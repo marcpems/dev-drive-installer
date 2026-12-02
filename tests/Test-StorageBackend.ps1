@@ -1,4 +1,7 @@
-param([string]$AppRoot = (Split-Path $PSScriptRoot))
+param(
+    [string]$AppRoot = (Split-Path $PSScriptRoot),
+    [string]$SnapshotOutputPath
+)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $tokens = $null
@@ -48,6 +51,14 @@ function Reset-Fixture {
             FriendlyName = 'Boot'; UniqueId = 'boot-fixture'; ProvisioningType = 'Thin'
             ResiliencySettingName = 'Simple'; HealthStatus = 'Healthy'; Size = 990GB; FootprintOnPool = 90GB
         }
+        DecoyPool = [pscustomobject]@{
+            FriendlyName = 'Boot'; UniqueId = 'unrelated-pool'; IsPrimordial = $false
+            HealthStatus = 'Healthy'; IsReadOnly = $false; Size = 1000GB; AllocatedSize = 100GB
+        }
+        DecoyBoot = [pscustomobject]@{
+            FriendlyName = 'Boot'; UniqueId = 'unrelated-boot'; ProvisioningType = 'Thin'
+            ResiliencySettingName = 'Simple'; HealthStatus = 'Healthy'; Size = 990GB; FootprintOnPool = 90GB
+        }
         Members = @([pscustomobject]@{
             FriendlyName = 'NVMe fixture'; UniqueId = 'nvme-fixture'; BusType = 'NVMe'
             HealthStatus = 'Healthy'; SerialNumber = 'fixture-serial'
@@ -83,7 +94,7 @@ function Reset-Fixture {
         AdditionalSpace = $false; Created = $false; ProbeError = $false; HasDevDriveParameter = $true
         OfflineDisk = $false; OfflineId = 'offline-unrelated'; FailStage = ''; WrongNewPool = $false; ChangePartitions = $false
         PoolReads = 0; ExhaustOnSecondRead = $false
-        AmbiguousBoot = $false; AmbiguousPool = $false
+        AmbiguousBoot = $false; AmbiguousPool = $false; Decoys = $false
         NotEmpty = $false; EmptyReads = 0; BecomesNonEmpty = $false; ExtraSpace = $false
         Formatted = $false; VerifiedBeforeLetter = $false
     }
@@ -92,7 +103,13 @@ function Reset-Fixture {
 function Get-Volume {
     [CmdletBinding()] param([string]$DriveLetter, [Parameter(ValueFromPipeline)]$InputObject)
     process {
-        if ($null -ne $InputObject) { $script:Fixture.NewVolume }
+        if ($null -ne $InputObject) {
+            if (-not [object]::ReferenceEquals($InputObject, $script:Fixture.NewPartitions[0]) -and
+                $InputObject.Fixture -ne 'new-partition') {
+                throw 'Unexpected partition-to-volume association'
+            }
+            $script:Fixture.NewVolume
+        }
         elseif ($DriveLetter) {
             if ($script:Fixture.FailStage -eq 'LetterMapping' -and $DriveLetter -eq 'D') {
                 $script:Fixture.Volumes[0]
@@ -124,34 +141,76 @@ function Get-Command {
 function Get-Disk {
     [CmdletBinding()] param($VirtualDisk, [Parameter(ValueFromPipeline)]$InputObject)
     process {
-        if ($null -ne $VirtualDisk) { $script:Fixture.NewDisk }
-        elseif ($script:Fixture.OfflineDisk -and $null -eq $InputObject) {
-            $script:Fixture.OsDisk
-            [pscustomobject]@{ IsOffline = $true; UniqueId = $script:Fixture.OfflineId }
+        if ($null -ne $VirtualDisk) {
+            if (-not [object]::ReferenceEquals($VirtualDisk, $script:Fixture.NewVd)) {
+                throw 'Unexpected virtual-disk-to-disk association'
+            }
+            $script:Fixture.NewDisk
         }
-        else { $script:Fixture.OsDisk }
+        elseif ($null -ne $InputObject) {
+            if ($InputObject.Fixture -ne 'OS') { throw 'Unexpected Windows partition-to-disk association' }
+            $script:Fixture.OsDisk
+        }
+        else {
+            $script:Fixture.OsDisk
+            if ($script:Fixture.OfflineDisk) {
+                [pscustomobject]@{ IsOffline = $true; UniqueId = $script:Fixture.OfflineId }
+            }
+        }
     }
 }
 function Get-Partition {
     [CmdletBinding()] param([string]$DriveLetter, [int]$DiskNumber)
-    if ($DriveLetter) { [pscustomobject]@{ Fixture = 'OS' } }
-    elseif ($DiskNumber -eq 7) { $script:Fixture.NewPartitions }
-    else { $script:Fixture.BootPartitions }
+    if ($DriveLetter -eq $env:SystemDrive.Substring(0, 1)) { [pscustomobject]@{ Fixture = 'OS' } }
+    elseif ($PSBoundParameters.ContainsKey('DiskNumber') -and $DiskNumber -eq $script:Fixture.NewDisk.Number) {
+        $script:Fixture.NewPartitions
+    }
+    elseif ($PSBoundParameters.ContainsKey('DiskNumber') -and $DiskNumber -eq $script:Fixture.OsDisk.Number) {
+        $script:Fixture.BootPartitions
+    }
+    else { throw 'Unexpected disk-to-partition association' }
 }
 function Get-VirtualDisk {
     [CmdletBinding()] param($Disk, $StoragePool)
     if ($null -ne $Disk) {
+        if ($null -ne $StoragePool -or -not [object]::ReferenceEquals($Disk, $script:Fixture.OsDisk)) {
+            throw 'Unexpected Windows disk-to-virtual-disk association'
+        }
         $script:Fixture.Boot
         if ($script:Fixture.AmbiguousBoot) { $script:Fixture.Boot }
     }
-    else {
+    elseif ($null -ne $StoragePool) {
+        if (-not [object]::ReferenceEquals($StoragePool, $script:Fixture.Pool)) {
+            throw 'Unexpected pool-to-virtual-disk association'
+        }
         $script:Fixture.Boot
         if ($script:Fixture.AdditionalSpace -or $script:Fixture.Created) { $script:Fixture.NewVd }
         if ($script:Fixture.ExtraSpace) { [pscustomobject]@{ UniqueId = 'unrelated-space' } }
     }
+    elseif ($script:Fixture.Decoys) {
+        $script:Fixture.DecoyBoot
+        $script:Fixture.Boot
+    }
+    else { throw 'Expected an associated virtual-disk query' }
 }
 function Get-StoragePool {
     [CmdletBinding()] param($VirtualDisk, [string]$UniqueId)
+    if ($null -ne $VirtualDisk) {
+        if ($PSBoundParameters.ContainsKey('UniqueId') -or
+            (-not [object]::ReferenceEquals($VirtualDisk, $script:Fixture.Boot) -and
+             -not [object]::ReferenceEquals($VirtualDisk, $script:Fixture.NewVd))) {
+            throw 'Unexpected virtual-disk-to-pool association'
+        }
+    }
+    elseif ($PSBoundParameters.ContainsKey('UniqueId')) {
+        if ($UniqueId -cne $script:Fixture.Pool.UniqueId) { throw 'Unexpected pool identity lookup' }
+    }
+    elseif ($script:Fixture.Decoys) {
+        $script:Fixture.DecoyPool
+        $script:Fixture.Pool
+        return
+    }
+    else { throw 'Expected an associated pool query or exact pool identity' }
     $script:Fixture.PoolReads++
     if ($script:Fixture.ExhaustOnSecondRead -and $script:Fixture.PoolReads -ge 2) {
         $script:Fixture.Pool.AllocatedSize = 850GB
@@ -166,6 +225,9 @@ function Get-StoragePool {
 }
 function Get-PhysicalDisk {
     [CmdletBinding()] param($StoragePool)
+    if (-not [object]::ReferenceEquals($StoragePool, $script:Fixture.Pool)) {
+        throw 'Unexpected pool-to-physical-member association'
+    }
     $script:Fixture.Members
 }
 function New-VirtualDisk {
@@ -284,12 +346,16 @@ try {
     foreach ($names in @(@('bootpool', 'Boot'), @('Boot', 'bootspace'),
         @('bootpool', 'bootspace'), @('Windows storage', 'System space'))) {
         Reset-Fixture
+        $script:Fixture.Decoys = $true
         $original = Get-StorageSnapshot
         $originalPath = Get-AttemptPath $original.PoolId
         $script:Fixture.Pool.FriendlyName = $names[0]
         $script:Fixture.Boot.FriendlyName = $names[1]
         $renamed = Get-StorageSnapshot
         Assert-Test "Supported Windows associations accept names: $($names -join '/')" $renamed.CanCreate
+        Assert-Test "Unrelated Boot-named storage is not selected: $($names -join '/')" (
+            $renamed.PoolId -ceq 'pool-fixture' -and $renamed.BootId -ceq 'boot-fixture' -and
+            $renamed.Spaces.Count -eq 1)
         Assert-Test "Friendly names do not change identity or receipt path: $($names -join '/')" (
             $renamed.Fingerprint -ceq $original.Fingerprint -and
             (Get-AttemptPath $renamed.PoolId) -ceq $originalPath)
@@ -298,16 +364,41 @@ try {
             $script:Calls.Count -eq 0)
     }
     Reset-Fixture
-    Assert-Test 'Space diagnostics include actual resiliency through JSON transport' (
-        ((Get-StorageSnapshot | ConvertTo-Json -Depth 8 | ConvertFrom-Json).Spaces[0].Resiliency) -ceq 'Simple')
+    $script:Fixture.Pool.FriendlyName = 'bootpool'
+    $script:Fixture.Boot.FriendlyName = 'bootspace'
+    $diagnosticSnapshots = @(foreach ($resiliency in @('Simple', 'Mirror')) {
+        $script:Fixture.Boot.ResiliencySettingName = $resiliency
+        Get-StorageSnapshot
+    })
+    Reset-Fixture
     $script:Fixture.OfflineDisk = $true
     $script:Fixture.OfflineId = 'nvme-fixture'
     Assert-Test 'Known pool member is not mistaken for an unrelated offline data disk' (Get-StorageSnapshot).CanCreate
-    foreach ($case in @('ExistingRenamedDev', 'UnletteredDev', 'ProbeFailure', 'AdditionalSpace',
-        'ReadOnly', 'Unhealthy', 'FixedBoot', 'MultipleMembers', 'NtfsWindows', 'NonSpacesWindows',
-        'OfflineDisk', 'MissingFormatSupport', 'UnknownVolume', 'MirrorBoot', 'UnhealthyBoot',
-        'UnhealthyMember', 'AmbiguousBoot', 'AmbiguousPool', 'MissingPoolId', 'MissingBootId',
-        'MissingMemberId', 'MissingOsDiskId')) {
+    $blockedCases = [ordered]@{
+        ExistingRenamedDev = 'An existing Dev Drive was detected:'
+        UnletteredDev = 'An existing Dev Drive was detected:'
+        ProbeFailure = 'Cannot verify Dev Drive status for'
+        AdditionalSpace = 'The boot pool already contains another space or an incomplete Dev setup.'
+        ReadOnly = 'The pool backing Windows must be healthy and writable.'
+        Unhealthy = 'The pool backing Windows must be healthy and writable.'
+        FixedBoot = 'Windows must be on a healthy, thin-provisioned Simple virtual disk.'
+        MultipleMembers = 'Only a single healthy NVMe member in the Windows boot pool is supported.'
+        NtfsWindows = 'Creation requires Windows on a supported ReFS Storage Spaces boot pool.'
+        NonSpacesWindows = 'The Windows disk does not map to exactly one Storage Spaces virtual disk.'
+        OfflineDisk = 'An unrelated offline disk exists.'
+        MissingFormatSupport = 'This Windows Storage module does not support Dev Drive formatting.'
+        UnknownVolume = 'An unrecognized volume exists at'
+        MirrorBoot = 'Windows must be on a healthy, thin-provisioned Simple virtual disk.'
+        UnhealthyBoot = 'Windows must be on a healthy, thin-provisioned Simple virtual disk.'
+        UnhealthyMember = 'Only a single healthy NVMe member in the Windows boot pool is supported.'
+        AmbiguousBoot = 'The Windows disk does not map to exactly one Storage Spaces virtual disk.'
+        AmbiguousPool = 'The Windows space does not belong to one identifiable pool.'
+        MissingPoolId = 'Stable boot-pool, member and disk identities could not all be established.'
+        MissingBootId = 'Stable boot-pool, member and disk identities could not all be established.'
+        MissingMemberId = 'Stable boot-pool, member and disk identities could not all be established.'
+        MissingOsDiskId = 'Stable boot-pool, member and disk identities could not all be established.'
+    }
+    foreach ($case in $blockedCases.Keys) {
         Reset-Fixture
         switch ($case) {
             'ExistingRenamedDev' { $script:Fixture.NewVolume.FileSystemLabel = 'Renamed'; $script:Fixture.Volumes += $script:Fixture.NewVolume }
@@ -334,8 +425,12 @@ try {
             'MissingOsDiskId' { $script:Fixture.OsDisk.UniqueId = '' }
         }
         $snapshot = Get-StorageSnapshot
-        Assert-Test "Creation fails closed: $case" (-not $snapshot.CanCreate -and $snapshot.BlockReasons.Count -gt 0)
-        Assert-Throws "Blocked topology cannot provision storage: $case" { Invoke-CreateDevDrive (New-Request) } '.'
+        $expectedReason = [regex]::Escape($blockedCases[$case])
+        Assert-Test "Creation fails closed for the intended reason: $case" (
+            -not $snapshot.CanCreate -and @($snapshot.BlockReasons -match $expectedReason).Count -gt 0)
+        Assert-Throws "Blocked topology cannot provision storage: $case" {
+            Invoke-CreateDevDrive (New-Request)
+        } $expectedReason
         Assert-Test "Blocked topology invokes no storage writes: $case" ($script:Calls.Count -eq 0)
     }
     foreach ($identity in @('Pool', 'Boot', 'OsDisk', 'Member', 'Partitions')) {
@@ -353,6 +448,7 @@ try {
     }
     Reset-Fixture
     $request = New-Request
+    $script:Fixture.Decoys = $true
     $script:Fixture.Pool.FriendlyName = 'bootpool'
     $script:Fixture.Boot.FriendlyName = 'bootspace'
     $created = Invoke-CreateDevDrive $request
@@ -622,6 +718,10 @@ try {
     Assert-Throws 'Unreadable or missing roots do not count as empty' {
         & $realEmptyCheck (Join-Path $testRoot 'missing-root')
     } '.'
+    if ($SnapshotOutputPath) {
+        [IO.File]::WriteAllText($SnapshotOutputPath,
+            (ConvertTo-Json -InputObject $diagnosticSnapshots -Depth 10), [Text.UTF8Encoding]::new($false))
+    }
     Write-Host "Passed $($script:Checks.Count) non-destructive storage backend checks."
     [pscustomobject]@{ Passed = $script:Checks.Count; RealStorageWrites = 0; Checks = $script:Checks.ToArray() }
 }

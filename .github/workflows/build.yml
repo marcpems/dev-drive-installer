@@ -44,7 +44,11 @@ jobs:
       - name: Run non-destructive backend tests
         if: matrix.architecture == 'x64'
         shell: powershell
-        run: .\tests\Test-StorageBackend.ps1
+        run: |
+          $snapshots = Join-Path $env:RUNNER_TEMP 'storage-snapshots.json'
+          .\tests\Test-StorageBackend.ps1 -SnapshotOutputPath $snapshots
+          dotnet run --project .\tests\Transport\Transport.csproj -c Release -- --snapshot-json $snapshots
+          if ($LASTEXITCODE -ne 0) { throw "Backend diagnostic contract tests failed with exit $LASTEXITCODE." }
 
       - name: Compile and validate native probe under Windows PowerShell
         if: matrix.architecture == 'x64'

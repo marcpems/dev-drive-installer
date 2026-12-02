@@ -258,6 +258,16 @@ powershell.exe -NoProfile -File tests\Test-VolumeProbe.ps1
 pwsh -NoProfile -File tests\Test-VolumeProbe.ps1
 powershell.exe -NoProfile -File tests\Test-MSIX.ps1 -PublishDirectory artifacts\publish\x64
 
+For the mocked backend-to-C# diagnostic contract (no real host inspection),
+run the backend fixture suite in elevated Windows PowerShell to exercise its
+protected receipt ACLs, exporting snapshots for the existing C# test runner:
+$snapshots = Join-Path $env:TEMP 'DevDriveInstaller-test-snapshots.json'
+powershell.exe -NoProfile -File tests\Test-StorageBackend.ps1 -SnapshotOutputPath $snapshots
+dotnet run --project tests\Transport\Transport.csproj -c Release -- --snapshot-json $snapshots
+Remove-Item -LiteralPath $snapshots
+This checks both eligible Simple and rejected Mirror snapshots, including
+resiliency in copied space diagnostics. CI runs this contract after backend tests.
+
 The preparation-host read-only integration test (expects its existing Dev Drive
 and an unsupported/noneligible Windows boot topology):
 dotnet run --project tests\Transport\Transport.csproj -c Release

@@ -174,7 +174,9 @@ public sealed partial class MainWindow : Window
                     {
                         TextWrapping = TextWrapping.Wrap,
                         Text = "x64 and Arm64 builds use the same storage checks. Creation currently requires " +
-                        "Windows on a healthy ReFS, thin Simple Boot space with one NVMe member.\n\n" +
+                        "Windows on ReFS in a healthy, thin Simple virtual disk backed by a healthy, " +
+                        "writable pool with one healthy NVMe member. Pool and virtual-disk friendly " +
+                        "names do not affect eligibility.\n\n" +
                         "Drive blocks show only volumes with drive letters, side by side. Scroll " +
                         "horizontally if their minimum widths exceed the window. Widths scale with " +
                         "logical volume capacity, with a minimum readable width for small volumes. " +

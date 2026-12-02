@@ -45,10 +45,11 @@ public sealed class SpaceAllocation
 {
     public string Name { get; set; } = "";
     public string Provisioning { get; set; } = "";
+    public string Resiliency { get; set; } = "";
     public string Health { get; set; } = "";
     public ulong LogicalBytes { get; set; }
     public ulong FootprintBytes { get; set; }
-    public string Display => $"{Name}  |  {Provisioning}  |  {Health}";
+    public string Display => $"{Name}  |  {Provisioning}  |  {Resiliency}  |  {Health}";
     public string Capacity => $"Advertised: {Units.GiB(LogicalBytes)} GiB    Physical footprint: {Units.GiB(FootprintBytes)} GiB";
 }
 

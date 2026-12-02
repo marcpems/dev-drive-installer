@@ -46,7 +46,7 @@ Remove names the verified target drive letter (or the sole detected Dev Drive
 while disabled); it never guesses between multiple targets. Hover tips
 and Help explain sizing and shared capacity. There is no Details button.
 Help's Copy diagnostics action copies the full inventory, previous record
-errors and virtual-disk physical footprints. Main errors are concise; full
+errors, virtual-disk resiliency settings and physical footprints. Main errors are concise; full
 errors remain in diagnostics and durable operation receipts.
 A wait spinner is shown during inspection, creation, removal and post-removal
 refresh, not while awaiting a confirmation or reading Help.
@@ -151,7 +151,11 @@ no disk-failure redundancy.
 GUARDS
 
 Creation requires the running ReFS Windows volume to map to a healthy thin
-Simple Boot space in a healthy, writable Boot pool with one healthy NVMe member.
+Simple virtual disk in a healthy, writable pool with one healthy NVMe member.
+Pool and Windows virtual-disk friendly names need not be Boot; bootpool and
+bootspace are supported when all topology and identity checks pass. The app
+follows the running Windows disk's storage associations and stable IDs, not
+friendly names, and never renames existing storage to make it eligible.
 It refuses an existing Dev Drive anywhere among connected volumes, an unknown
 or uninspectable volume, an unrelated offline disk, or any extra space in the boot pool.
 Disconnect unrelated offline/unknown disks before inspection if appropriate;
@@ -168,7 +172,7 @@ a drive letter assigned, its mapping rechecked, and its root read to confirm
 accessibility. This avoids publishing a RAW drive to Explorer during formatting.
 The verified volume identity is saved before letter assignment; mount/access
 failures preserve the receipt without automatic cleanup or retry.
-It does not resize, remove or format Boot, physical EFI, Windows or recovery,
+It does not resize, remove or format the Windows boot space, physical EFI, Windows or recovery,
 change AV/filter policies, or set boot flags on the new data space.
 
 Native Dev Drive designation, new space/pool health and unchanged original

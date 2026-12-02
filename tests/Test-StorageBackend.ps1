@@ -83,6 +83,7 @@ function Reset-Fixture {
         AdditionalSpace = $false; Created = $false; ProbeError = $false; HasDevDriveParameter = $true
         OfflineDisk = $false; OfflineId = 'offline-unrelated'; FailStage = ''; WrongNewPool = $false; ChangePartitions = $false
         PoolReads = 0; ExhaustOnSecondRead = $false
+        AmbiguousBoot = $false; AmbiguousPool = $false
         NotEmpty = $false; EmptyReads = 0; BecomesNonEmpty = $false; ExtraSpace = $false
         Formatted = $false; VerifiedBeforeLetter = $false
     }
@@ -139,7 +140,10 @@ function Get-Partition {
 }
 function Get-VirtualDisk {
     [CmdletBinding()] param($Disk, $StoragePool)
-    if ($null -ne $Disk) { $script:Fixture.Boot }
+    if ($null -ne $Disk) {
+        $script:Fixture.Boot
+        if ($script:Fixture.AmbiguousBoot) { $script:Fixture.Boot }
+    }
     else {
         $script:Fixture.Boot
         if ($script:Fixture.AdditionalSpace -or $script:Fixture.Created) { $script:Fixture.NewVd }
@@ -155,7 +159,10 @@ function Get-StoragePool {
     if ($script:Fixture.WrongNewPool -and $null -ne $VirtualDisk -and $VirtualDisk.UniqueId -eq 'new-vd') {
         [pscustomobject]@{ IsPrimordial = $false; UniqueId = 'wrong-pool' }
     }
-    else { $script:Fixture.Pool }
+    else {
+        $script:Fixture.Pool
+        if ($script:Fixture.AmbiguousPool) { $script:Fixture.Pool }
+    }
 }
 function Get-PhysicalDisk {
     [CmdletBinding()] param($StoragePool)
@@ -274,12 +281,33 @@ try {
     Assert-Test 'Inspection never invokes a mutating storage command' ($script:Calls.Count -eq 0)
     Assert-Test 'Displayed allocation separates logical size and actual footprint' (
         $snapshot.Spaces[0].LogicalBytes -eq 990GB -and $snapshot.Spaces[0].FootprintBytes -eq 90GB)
+    foreach ($names in @(@('bootpool', 'Boot'), @('Boot', 'bootspace'),
+        @('bootpool', 'bootspace'), @('Windows storage', 'System space'))) {
+        Reset-Fixture
+        $original = Get-StorageSnapshot
+        $originalPath = Get-AttemptPath $original.PoolId
+        $script:Fixture.Pool.FriendlyName = $names[0]
+        $script:Fixture.Boot.FriendlyName = $names[1]
+        $renamed = Get-StorageSnapshot
+        Assert-Test "Supported Windows associations accept names: $($names -join '/')" $renamed.CanCreate
+        Assert-Test "Friendly names do not change identity or receipt path: $($names -join '/')" (
+            $renamed.Fingerprint -ceq $original.Fingerprint -and
+            (Get-AttemptPath $renamed.PoolId) -ceq $originalPath)
+        Assert-Test "Inspection preserves actual names without storage writes: $($names -join '/')" (
+            $renamed.PoolName -ceq $names[0] -and $renamed.Spaces[0].Name -ceq $names[1] -and
+            $script:Calls.Count -eq 0)
+    }
+    Reset-Fixture
+    Assert-Test 'Space diagnostics include actual resiliency through JSON transport' (
+        ((Get-StorageSnapshot | ConvertTo-Json -Depth 8 | ConvertFrom-Json).Spaces[0].Resiliency) -ceq 'Simple')
     $script:Fixture.OfflineDisk = $true
     $script:Fixture.OfflineId = 'nvme-fixture'
     Assert-Test 'Known pool member is not mistaken for an unrelated offline data disk' (Get-StorageSnapshot).CanCreate
     foreach ($case in @('ExistingRenamedDev', 'UnletteredDev', 'ProbeFailure', 'AdditionalSpace',
         'ReadOnly', 'Unhealthy', 'FixedBoot', 'MultipleMembers', 'NtfsWindows', 'NonSpacesWindows',
-        'OfflineDisk', 'MissingFormatSupport', 'UnknownVolume')) {
+        'OfflineDisk', 'MissingFormatSupport', 'UnknownVolume', 'MirrorBoot', 'UnhealthyBoot',
+        'UnhealthyMember', 'AmbiguousBoot', 'AmbiguousPool', 'MissingPoolId', 'MissingBootId',
+        'MissingMemberId', 'MissingOsDiskId')) {
         Reset-Fixture
         switch ($case) {
             'ExistingRenamedDev' { $script:Fixture.NewVolume.FileSystemLabel = 'Renamed'; $script:Fixture.Volumes += $script:Fixture.NewVolume }
@@ -295,10 +323,50 @@ try {
             'OfflineDisk' { $script:Fixture.OfflineDisk = $true }
             'MissingFormatSupport' { $script:Fixture.HasDevDriveParameter = $false }
             'UnknownVolume' { $script:Fixture.NewVolume.FileSystemType = 'Unknown'; $script:Fixture.Volumes += $script:Fixture.NewVolume }
+            'MirrorBoot' { $script:Fixture.Boot.ResiliencySettingName = 'Mirror' }
+            'UnhealthyBoot' { $script:Fixture.Boot.HealthStatus = 'Unhealthy' }
+            'UnhealthyMember' { $script:Fixture.Members[0].HealthStatus = 'Unhealthy' }
+            'AmbiguousBoot' { $script:Fixture.AmbiguousBoot = $true }
+            'AmbiguousPool' { $script:Fixture.AmbiguousPool = $true }
+            'MissingPoolId' { $script:Fixture.Pool.UniqueId = '' }
+            'MissingBootId' { $script:Fixture.Boot.UniqueId = '' }
+            'MissingMemberId' { $script:Fixture.Members[0].UniqueId = '' }
+            'MissingOsDiskId' { $script:Fixture.OsDisk.UniqueId = '' }
         }
         $snapshot = Get-StorageSnapshot
         Assert-Test "Creation fails closed: $case" (-not $snapshot.CanCreate -and $snapshot.BlockReasons.Count -gt 0)
+        Assert-Throws "Blocked topology cannot provision storage: $case" { Invoke-CreateDevDrive (New-Request) } '.'
+        Assert-Test "Blocked topology invokes no storage writes: $case" ($script:Calls.Count -eq 0)
     }
+    foreach ($identity in @('Pool', 'Boot', 'OsDisk', 'Member', 'Partitions')) {
+        Reset-Fixture
+        $request = New-Request
+        switch ($identity) {
+            'Member' { $script:Fixture.Members[0].UniqueId = 'changed-member' }
+            'Partitions' { $script:Fixture.BootPartitions[1].Size -= 1GB }
+            default { $script:Fixture[$identity].UniqueId = "changed-$identity" }
+        }
+        Assert-Throws "Real identity changes invalidate reviewed creation: $identity" {
+            Invoke-CreateDevDrive $request
+        } 'changed since review'
+        Assert-Test "Changed identity invokes no storage writes: $identity" ($script:Calls.Count -eq 0)
+    }
+    Reset-Fixture
+    $request = New-Request
+    $script:Fixture.Pool.FriendlyName = 'bootpool'
+    $script:Fixture.Boot.FriendlyName = 'bootspace'
+    $created = Invoke-CreateDevDrive $request
+    Assert-Test 'Renamed Windows storage still formats only the new disk' (
+        $created.Success -and ($script:Calls -join ',') -ceq
+        'Create:Dev,Initialize:new-vd,Partition:7,Format:new-partition,Mount:new-partition,Access:new-volume')
+    $request = New-RemovalRequest
+    $script:Fixture.Pool.FriendlyName = 'Renamed pool'
+    $script:Fixture.Boot.FriendlyName = 'Renamed Windows space'
+    $script:Calls.Clear()
+    $removed = Invoke-RemoveDevDrive $request
+    Assert-Test 'Friendly-name changes preserve recorded removal ownership and original Windows storage' (
+        $removed.Success -and ($script:Calls -join ',') -ceq 'Remove:new-vd' -and
+        (Get-StorageSnapshot).CanCreate)
     foreach ($size in @(-1, 0, 49, 50, 700.5, 701, 'NaN')) {
         Reset-Fixture
         $request = New-Request

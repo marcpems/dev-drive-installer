@@ -195,9 +195,9 @@ function Get-StorageSnapshot {
     }
     else {
         $bootId = [string]$boot[0].UniqueId
-        if ($boot[0].FriendlyName -ne 'Boot' -or $boot[0].ProvisioningType -ne 'Thin' -or
+        if ($boot[0].ProvisioningType -ne 'Thin' -or
             $boot[0].ResiliencySettingName -ne 'Simple' -or $boot[0].HealthStatus -ne 'Healthy') {
-            $blocked.Add('Windows must be on a healthy, thin-provisioned Simple Boot space.')
+            $blocked.Add('Windows must be on a healthy, thin-provisioned Simple virtual disk.')
         }
         $pools = @(Get-StoragePool -VirtualDisk $boot[0] -ErrorAction Stop |
             Where-Object { -not $_.IsPrimordial })
@@ -207,8 +207,8 @@ function Get-StorageSnapshot {
             $poolId = [string]$pool.UniqueId
             $poolBytes = [long]$pool.Size
             $allocated = [long]$pool.AllocatedSize
-            if ($pool.FriendlyName -ne 'Boot' -or $pool.HealthStatus -ne 'Healthy' -or $pool.IsReadOnly) {
-                $blocked.Add('The Windows pool must be the healthy, writable Boot pool.')
+            if ($pool.HealthStatus -ne 'Healthy' -or $pool.IsReadOnly) {
+                $blocked.Add('The pool backing Windows must be healthy and writable.')
             }
             $members = @(Get-PhysicalDisk -StoragePool $pool -ErrorAction Stop)
             if ($members.Count -ne 1 -or $members[0].BusType -ne 'NVMe' -or $members[0].HealthStatus -ne 'Healthy') {
@@ -228,6 +228,7 @@ function Get-StorageSnapshot {
             $spaces = @(foreach ($vd in $vds) {
                 [pscustomobject]@{
                     Name = [string]$vd.FriendlyName; Provisioning = [string]$vd.ProvisioningType
+                    Resiliency = [string]$vd.ResiliencySettingName
                     Health = [string]$vd.HealthStatus; LogicalBytes = [long]$vd.Size
                     FootprintBytes = [long]$vd.FootprintOnPool
                 }
